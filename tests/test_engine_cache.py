@@ -170,6 +170,98 @@ class EngineCacheTest(BaseTimedTestCase):
         finally:
             qd.use_cache(None)
 
+    def _semantic(self, qc, cuts, pauli, store):
+        return self.qd.circuit_cutting(
+            qc,
+            {"gate": cuts},
+            pauli,
+            optimized=True,
+            shots=None,
+            cache=store,
+            cache_key="semantic",
+        )
+
+    @unittest.skipUnless(PYZX, "pyzx required")
+    def test_semantic_cache_sees_gates_after_a_cut_measurement(self):
+        # PyZX gives a measured qubit no output, so its later gates left the key: the
+        # second angle was served the first one's result.
+        from qiskit import QuantumCircuit
+
+        store = self.qd.InMemoryCircuitCache()
+        for angle in (0.3, 1.1):
+            qc = QuantumCircuit(2)
+            qc.ry(0.4, 0)
+            qc.ry(0.6, 1)
+            qc.rzz(0.5, 0, 1)
+            qc.ry(angle, 0)
+            qc.rx(0.9, 1)
+            value = self._semantic(qc, ["RZZ_3"], "ZZ", store)
+            self.assertAlmostEqual(value, _exact(qc, "ZZ"), places=9)
+
+    @unittest.skipUnless(PYZX, "pyzx required")
+    def test_semantic_cache_with_two_cuts_on_a_qubit(self):
+        from qiskit import QuantumCircuit
+
+        qc = QuantumCircuit(2)
+        qc.ry(1.1, 0)
+        qc.ry(1.1, 1)
+        qc.rzz(0.7, 0, 1)
+        qc.s(1)
+        qc.rzz(0.7, 0, 1)
+        qc.rx(1.1, 0)
+        store = self.qd.InMemoryCircuitCache()
+        value = self._semantic(qc, ["RZZ_3", "RZZ_5"], "ZZ", store)
+        self.assertAlmostEqual(value, _exact(qc, "ZZ"), places=9)
+
+    @unittest.skipUnless(PYZX, "pyzx required")
+    def test_no_semantic_key_when_a_measured_qubit_is_used_again(self):
+        from qiskit import QuantumCircuit
+
+        def circuit(*after):
+            qc = QuantumCircuit(2, 3)
+            qc.ry(0.4, 0)
+            qc.cx(0, 1)
+            qc.measure(0, 0)
+            for name, args in after:
+                getattr(qc, name)(*args)
+            return qc
+
+        for after in ([("ry", (0.3, 0))], [("cz", (1, 0))], [("measure", (0, 2))]):
+            self.assertIsNone(self.qd.semantic_key(circuit(*after)))
+        # A final measurement, or a gate on another qubit, keeps the key.
+        self.assertIsNotNone(self.qd.semantic_key(circuit()))
+        self.assertIsNotNone(self.qd.semantic_key(circuit(("ry", (0.3, 1)))))
+
+    @unittest.skipUnless(PYZX, "pyzx required")
+    def test_semantic_cache_sees_gates_after_a_reset(self):
+        from qiskit import QuantumCircuit
+
+        def measured(flip):
+            qc = QuantumCircuit(2, 2)
+            qc.reset(0)
+            if flip:
+                qc.x(0)
+            qc.measure(0, 0)
+            return qc, "IZ"
+
+        def reset_again(flip):
+            qc = QuantumCircuit(2)
+            qc.reset(0)
+            if flip:
+                qc.x(0)
+            qc.cx(0, 1)
+            qc.reset(0)
+            return qc, "IZ"
+
+        for circuit in (measured, reset_again):
+            store = self.qd.InMemoryCircuitCache()
+            for flip in (True, False):
+                case = list(circuit(flip))
+                value = self.qd.expectation_value(case, shots=100, cache=store)
+                self.assertAlmostEqual(
+                    value, self.qd.expectation_value(case, shots=100)
+                )
+
     @unittest.skipUnless(PYZX, "pyzx required")
     def test_semantic_key_matches_equivalent_circuits(self):
         import Qdislib.core.cutting_algorithms.mixed_cutting as mc
