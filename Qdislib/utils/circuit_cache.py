@@ -291,6 +291,33 @@ def _wl_hash_zx_graph(graph, iterations=3):
     )
 
 
+def _has_a_closed_wire(qasm):
+    """True if part of ``qasm`` may be connected to no input and no output.
+
+    PyZX ends a wire at a measurement (the qubit gets no output) or a reset, and starts a
+    new one after a reset. Gates with no path to an input or output drop out of the graph,
+    and with it out of the hash. That takes a gate on a measured qubit, or a reset with a
+    measurement or another reset after it, on any qubit: a CNOT can join the two.
+    """
+    measured, reset = set(), False
+    for statement in qasm.split(";"):
+        operation = statement.split("->")[0]
+        qubits = re.findall(r"\w+\[\d+\]", operation)
+        name = operation.split()[:1]
+        if name == ["barrier"]:
+            continue
+        if measured.intersection(qubits):
+            return True
+        if name in (["measure"], ["reset"]):
+            if reset:
+                return True
+            if name == ["reset"]:
+                reset = True
+            else:
+                measured.update(qubits)
+    return False
+
+
 def semantic_key(circuit, software=None):
     """Return a backend-agnostic semantic hash for ``circuit``, or ``None``.
 
@@ -342,6 +369,9 @@ def semantic_key(circuit, software=None):
                 "QASM export dropped a mid-circuit measurement; "
                 "caching skipped for this circuit."
             )
+            return None
+        if _has_a_closed_wire(qasm):
+            logger.debug("The key would miss gates of this circuit; caching skipped.")
             return None
         zx_circuit = zx.Circuit.from_qasm(qasm)
         graph = zx_circuit.to_graph()
